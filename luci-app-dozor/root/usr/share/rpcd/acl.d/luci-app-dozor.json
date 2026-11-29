@@ -1,0 +1,19 @@
+{
+  "luci-app-dozor": {
+    "description": "Grant access to DoZor dashboard, link importer, and settings",
+    "read": {
+      "file": {
+        "/usr/bin/dozor": [ "exec" ],
+        "/etc/init.d/dozor": [ "exec" ],
+        "/etc/dozor/targets.conf": [ "read" ],
+        "/etc/dozor/settings.conf": [ "read" ]
+      }
+    },
+    "write": {
+      "file": {
+        "/etc/dozor/targets.conf": [ "write" ],
+        "/etc/dozor/settings.conf": [ "write" ]
+      }
+    }
+  }
+}

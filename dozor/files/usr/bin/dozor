@@ -1,0 +1,104 @@
+#!/bin/sh
+set -u
+
+SETTINGS_FILE="${DOZOR_SETTINGS_FILE:-/etc/dozor/settings.conf}"
+LIB_DIR="${DOZOR_LIB_DIR:-/usr/lib/dozor}"
+
+for _mod in common.sh parser.sh engines.sh probes.sh report.sh; do
+	[ -f "$LIB_DIR/$_mod" ] || { echo "Missing module: $LIB_DIR/$_mod" >&2; exit 1; }
+	. "$LIB_DIR/$_mod"
+done
+
+load_settings
+
+cmd="${1:-help}"
+case "$cmd" in
+	once)
+		run_once 0
+		flush_to_flash
+		;;
+	trigger-once)
+		init_storage
+		if is_probe_running; then
+			echo '{"started":false,"reason":"already_running"}'
+		else
+			(
+				run_once 1
+				flush_to_flash
+			) >/dev/null 2>&1 &
+			echo '{"started":true}'
+		fi
+		;;
+	daemon)
+		run_daemon
+		;;
+	report)
+		print_report "${2:-5}"
+		;;
+	json-summary)
+		print_json_summary "${2:-5}"
+		;;
+	check-config)
+		validate_config
+		;;
+	speedtest)
+		run_speedtest "${2:-}"
+		;;
+	check-services)
+		run_service_check "${2:-}"
+		;;
+	fetch-sub)
+		fetch_subscription_json "${2:-}"
+		;;
+	parse-links)
+		init_storage
+		parse_links_preview_json
+		;;
+	detect-engine)
+		detect_engine_json
+		;;
+	check-update)
+		_force=0
+		[ "${2:-}" = "--force" ] && _force=1
+		check_github_update "$_force"
+		;;
+	flush)
+		flush_to_flash
+		echo "Data flushed ($STORAGE_MODE)"
+		;;
+	clear-data)
+		clear_history_data
+		echo '{"cleared":true}'
+		;;
+	status)
+		show_status
+		;;
+	version|-v|--version)
+		printf '%s\n' "$DOZOR_VERSION"
+		;;
+	help|-h|--help)
+		cat << '__USAGE_EOF__'
+Usage: dozor <command>
+
+  once                Run a single probe cycle and flush to storage
+  trigger-once        Trigger an async probe cycle (returns JSON for UI)
+  daemon              Run 24/7 monitoring loop (managed by procd)
+  report [days]       Print availability summary table (default: 5 days)
+  json-summary [days] Output full JSON summary for LuCI
+  check-config        Validate /etc/dozor/targets.conf
+  speedtest [server]       Run on-demand 1 MB speedtest without saving to history
+  check-services [server]  Check Telegram, Instagram web/API, YouTube, and IPv6 via each node
+  fetch-sub <url>          Fetch and parse Base64/plain subscription URL to JSON
+  parse-links         Parse proxy links from stdin into grouped JSON preview
+  detect-engine       Show detected proxy engine, Podkop bypass, and AWG/WG ifaces
+  check-update        Check GitHub Releases API (12h cache in /tmp/dozor)
+  flush               Flush RAM results to flash (skipped in ram_only mode)
+  clear-data          Clear stored probe history (RAM and flash)
+  status              Show daemon status, engine, and record counters
+__USAGE_EOF__
+		;;
+	*)
+		echo "Unknown command: $cmd (see dozor help)" >&2
+		exit 1
+		;;
+esac

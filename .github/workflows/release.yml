@@ -1,0 +1,108 @@
+name: Release Packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipk-24-10:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build .ipk packages using OpenWrt 24.10 SDK
+        run: |
+          mkdir -p out-ipk
+          chmod 777 out-ipk
+          SDK_IMAGE="openwrt/sdk:x86-64-openwrt-24.10"
+          docker pull "$SDK_IMAGE"
+          docker run --rm \
+            -v "${{ github.workspace }}:/src:ro" \
+            -v "${{ github.workspace }}/out-ipk:/out" \
+            "$SDK_IMAGE" \
+            bash -c '
+              set -e
+              [ ! -f setup.sh ] || bash setup.sh
+              sed \
+                -e "s,https://git.openwrt.org/feed/,https://github.com/openwrt/," \
+                -e "s,https://git.openwrt.org/openwrt/,https://github.com/openwrt/," \
+                -e "s,https://git.openwrt.org/project/,https://github.com/openwrt/," \
+                feeds.conf.default > feeds.conf
+              echo "src-cpy dozorfeed /src" >> feeds.conf
+              ./scripts/feeds update base packages luci dozorfeed
+              ./scripts/feeds install -p dozorfeed -f dozor luci-app-dozor
+              printf "CONFIG_PACKAGE_dozor=m\nCONFIG_PACKAGE_luci-app-dozor=m\nCONFIG_SIGNED_PACKAGES=n\n" >> .config
+              make defconfig
+              make package/dozor/compile -j"$(nproc)" V=s
+              make package/luci-app-dozor/compile -j"$(nproc)" V=s
+              find bin/packages -type f \( -name "dozor[_-]*.ipk" -o -name "luci-app-dozor[_-]*.ipk" \) -exec cp {} /out/ \;
+              ls -la /out/
+            '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipk-packages
+          path: out-ipk/*.ipk
+          if-no-files-found: error
+
+  build-apk-25-12:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build .apk packages using OpenWrt 25.12 SDK
+        run: |
+          mkdir -p out-apk
+          chmod 777 out-apk
+          SDK_IMAGE="openwrt/sdk:x86-64-openwrt-25.12"
+          docker pull "$SDK_IMAGE"
+          docker run --rm \
+            -v "${{ github.workspace }}:/src:ro" \
+            -v "${{ github.workspace }}/out-apk:/out" \
+            "$SDK_IMAGE" \
+            bash -c '
+              set -e
+              [ ! -f setup.sh ] || bash setup.sh
+              sed \
+                -e "s,https://git.openwrt.org/feed/,https://github.com/openwrt/," \
+                -e "s,https://git.openwrt.org/openwrt/,https://github.com/openwrt/," \
+                -e "s,https://git.openwrt.org/project/,https://github.com/openwrt/," \
+                feeds.conf.default > feeds.conf
+              echo "src-cpy dozorfeed /src" >> feeds.conf
+              ./scripts/feeds update base packages luci dozorfeed
+              ./scripts/feeds install -p dozorfeed -f dozor luci-app-dozor
+              printf "CONFIG_PACKAGE_dozor=m\nCONFIG_PACKAGE_luci-app-dozor=m\nCONFIG_SIGNED_PACKAGES=n\n" >> .config
+              make defconfig
+              make package/dozor/compile -j"$(nproc)" V=s
+              make package/luci-app-dozor/compile -j"$(nproc)" V=s
+              find bin/packages -type f \( -name "dozor[_-]*.apk" -o -name "luci-app-dozor[_-]*.apk" \) -exec cp {} /out/ \;
+              ls -la /out/
+            '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-packages
+          path: out-apk/*.apk
+          if-no-files-found: error
+
+  publish-release:
+    needs: [ build-ipk-24-10, build-apk-25-12 ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: sha256sum *.ipk *.apk > SHA256SUMS
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/*.ipk
+            release-assets/*.apk
+            release-assets/SHA256SUMS
+          generate_release_notes: true

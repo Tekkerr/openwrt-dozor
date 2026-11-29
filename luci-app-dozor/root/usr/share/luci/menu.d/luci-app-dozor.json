@@ -1,0 +1,13 @@
+{
+  "admin/services/dozor": {
+    "title": "DoZor",
+    "order": 43,
+    "action": {
+      "type": "view",
+      "path": "dozor/dashboard"
+    },
+    "depends": {
+      "acl": [ "luci-app-dozor" ]
+    }
+  }
+}
