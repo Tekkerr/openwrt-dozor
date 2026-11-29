@@ -1,7 +1,7 @@
 #!/bin/sh
 # Common utilities, safe settings loader, RAM/flash storage, jitter, and locking.
 
-DOZOR_VERSION="0.1.0"
+DOZOR_VERSION="0.1.1"
 _DAEMON_STOP=0
 
 log_info() {
@@ -283,4 +283,47 @@ sleep_interruptible() {
 	_sleep_pid=$!
 	wait "$_sleep_pid" 2>/dev/null || true
 	_sleep_pid=""
+}
+
+get_router_hwid() {
+	_seed=""
+	for _mf in /sys/class/net/br-lan/address /sys/class/net/eth0/address /sys/class/net/*/address; do
+		[ -r "$_mf" ] || continue
+		_m=$(tr -d ' \t\r\n' < "$_mf" 2>/dev/null || true)
+		if [ -n "$_m" ] && [ "$_m" != "00:00:00:00:00:00" ]; then
+			_seed="$_m"
+			break
+		fi
+	done
+	if [ -r /etc/machine-id ]; then
+		_seed="${_seed}|$(tr -d ' \t\r\n' < /etc/machine-id 2>/dev/null || true)"
+	fi
+	if [ -r /proc/sys/kernel/hostname ]; then
+		_seed="${_seed}|$(tr -d ' \t\r\n' < /proc/sys/kernel/hostname 2>/dev/null || true)"
+	fi
+	[ -n "$_seed" ] || _seed="dozor-openwrt-default"
+	if command -v sha256sum >/dev/null 2>&1; then
+		_hex=$(printf '%s' "$_seed" | sha256sum | awk '{print substr($1, 1, 18)}')
+	else
+		_hex=$(printf '%s' "$_seed" | cksum | awk '{printf "%010u%08u", $1, $2}' | cut -c1-18)
+	fi
+	printf 'dozor-%s' "$_hex"
+}
+
+get_router_model() {
+	_mod=""
+	if [ -r /tmp/sysinfo/model ]; then
+		_mod=$(tr -cd 'A-Za-z0-9 ._-' < /tmp/sysinfo/model 2>/dev/null | cut -c1-48 || true)
+		_mod=$(trim "$_mod")
+	fi
+	printf '%s' "${_mod:-OpenWrt Router}"
+}
+
+get_openwrt_ver() {
+	_ver=""
+	if [ -r /etc/openwrt_release ]; then
+		_ver=$(awk -F'=' '/^DISTRIB_RELEASE=/ { gsub(/['\''"]/, "", $2); print "OpenWrt " $2; exit }' /etc/openwrt_release 2>/dev/null | tr -cd 'A-Za-z0-9 ._-' | cut -c1-32 || true)
+		_ver=$(trim "$_ver")
+	fi
+	printf '%s' "${_ver:-OpenWrt}"
 }

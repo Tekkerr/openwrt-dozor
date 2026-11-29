@@ -74,7 +74,7 @@ clean_server_name() {
 	if [ -z "$_n" ]; then
 		_n="$_fallback"
 	fi
-	printf '%s' "$_n" | tr '|' '-'
+	printf '%s' "$_n" | tr '|' '-' | tr -d '\r\n'
 }
 
 extract_host_port_from_authority() {
@@ -645,4 +645,122 @@ decode_link_xray_outbound() {
 			return 2
 			;;
 	esac
+}
+
+# shellcheck disable=SC2016
+extract_links_from_sub_json() {
+	jq -r '
+		def fmt_host($h):
+			if ($h | contains(":")) and ($h | startswith("[") | not) then "[\($h)]" else $h end;
+		def mk_qs($obj):
+			($obj | to_entries | map(select(.value != null and (.value | tostring) != "") | "\(.key)=\(.value | tostring | @uri)") | join("&"));
+		def xray_stream_qs($ss; $flow):
+			($ss.network // "tcp") as $net |
+			($ss.security // "none") as $sec |
+			($ss.realitySettings // {}) as $rl |
+			($ss.tlsSettings // {}) as $tl |
+			($ss.xhttpSettings // $ss.splithttpSettings // {}) as $xh |
+			($ss.wsSettings // {}) as $ws |
+			($ss.grpcSettings // {}) as $gr |
+			($ss.httpupgradeSettings // {}) as $hu |
+			mk_qs({
+				type: $net,
+				security: $sec,
+				flow: $flow,
+				sni: ($rl.serverName // $tl.serverName // ""),
+				fp: ($rl.fingerprint // $tl.fingerprint // ""),
+				pbk: ($rl.publicKey // ""),
+				sid: ($rl.shortId // ""),
+				spx: ($rl.spiderX // ""),
+				alpn: (if ($tl.alpn | type) == "array" then ($tl.alpn | join(",")) else "" end),
+				path: ($xh.path // $ws.path // $hu.path // ""),
+				host: ($xh.host // $ws.headers.Host // $ws.host // $hu.host // ""),
+				mode: ($xh.mode // ""),
+				serviceName: ($gr.serviceName // "")
+			});
+		def emit_xray_ob($ob; $rem):
+			($ob.protocol // "") as $p |
+			($rem // $ob.tag // "") as $tag |
+			if $p == "vless" and (($ob.settings.vnext // []) | length) > 0 then
+				($ob.settings.vnext[0]) as $v |
+				(($v.users // [{}])[0]) as $u |
+				(xray_stream_qs($ob.streamSettings // {}; ($u.flow // ""))) as $q |
+				"vless://\($u.id // "")@\(fmt_host($v.address // "")):\($v.port // 443)?\($q)#\($tag | @uri)"
+			elif $p == "trojan" and (($ob.settings.servers // []) | length) > 0 then
+				($ob.settings.servers[0]) as $s |
+				(xray_stream_qs($ob.streamSettings // {}; "")) as $q |
+				"trojan://\((($s.password // "") | @uri))@\(fmt_host($s.address // "")):\($s.port // 443)?\($q)#\($tag | @uri)"
+			elif $p == "shadowsocks" and (($ob.settings.servers // []) | length) > 0 then
+				($ob.settings.servers[0]) as $s |
+				"\($s.method // ""):\($s.password // "")" as $cred |
+				"ss://\($cred | @base64)@\(fmt_host($s.address // "")):\($s.port // 8388)#\($tag | @uri)"
+			elif $p == "hysteria2" and (($ob.settings.servers // []) | length) > 0 then
+				($ob.settings.servers[0]) as $s |
+				($ob.streamSettings.tlsSettings // {}) as $tl |
+				(mk_qs({ sni: ($tl.serverName // "") })) as $q |
+				"hysteria2://\((($s.password // "") | @uri))@\(fmt_host($s.address // "")):\($s.port // 443)?\($q)#\($tag | @uri)"
+			else
+				empty
+			end;
+		def emit_singbox_ob($ob):
+			($ob.type // "") as $t |
+			($ob.tag // "") as $tag |
+			($ob.server // "") as $srv |
+			($ob.server_port // 443) as $port |
+			($ob.tls // {}) as $tl |
+			($ob.transport // {}) as $tr |
+			if $srv == "" then
+				empty
+			elif $t == "vless" then
+				(if ($tl.reality.enabled // false) == true then "reality"
+				 elif ($tl.enabled // false) == true then "tls"
+				 else "none" end) as $sec |
+				(mk_qs({
+					type: ($tr.type // "tcp"),
+					security: $sec,
+					flow: ($ob.flow // ""),
+					sni: ($tl.server_name // ""),
+					fp: ($tl.utls.fingerprint // ""),
+					pbk: ($tl.reality.public_key // ""),
+					sid: ($tl.reality.short_id // ""),
+					path: ($tr.path // ""),
+					host: ($tr.headers.Host // $tr.host // ""),
+					serviceName: ($tr.service_name // "")
+				})) as $q |
+				"vless://\($ob.uuid // "")@\(fmt_host($srv)):\($port)?\($q)#\($tag | @uri)"
+			elif $t == "hysteria2" then
+				(mk_qs({
+					sni: ($tl.server_name // ""),
+					obfs: ($ob.obfs.type // ""),
+					"obfs-password": ($ob.obfs.password // "")
+				})) as $q |
+				"hysteria2://\((($ob.password // "") | @uri))@\(fmt_host($srv)):\($port)?\($q)#\($tag | @uri)"
+			elif $t == "trojan" then
+				(mk_qs({
+					type: ($tr.type // "tcp"),
+					security: (if ($tl.enabled // true) then "tls" else "none" end),
+					sni: ($tl.server_name // ""),
+					fp: ($tl.utls.fingerprint // ""),
+					path: ($tr.path // ""),
+					host: ($tr.headers.Host // "")
+				})) as $q |
+				"trojan://\((($ob.password // "") | @uri))@\(fmt_host($srv)):\($port)?\($q)#\($tag | @uri)"
+			elif $t == "shadowsocks" then
+				"\($ob.method // ""):\($ob.password // "")" as $cred |
+				"ss://\($cred | @base64)@\(fmt_host($srv)):\($port)#\($tag | @uri)"
+			else
+				empty
+			end;
+		(if type == "array" then . else [.] end)[] |
+		. as $cfg |
+		if ($cfg | type) == "object" and (($cfg.outbounds // []) | type) == "array" then
+			($cfg.outbounds[] |
+				if has("protocol") then emit_xray_ob(.; $cfg.remarks)
+				elif has("type") then emit_singbox_ob(.)
+				else empty end
+			)
+		else
+			empty
+		end
+	' 2>/dev/null || true
 }

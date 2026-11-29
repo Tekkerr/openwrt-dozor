@@ -155,4 +155,68 @@ if [ "$_has_fail" -lt 1 ]; then
 	exit 1
 fi
 
+echo "=== Test 7: Remnawave HWID, Xray/Sing-box JSON sub extraction & dummy filtering ==="
+_hwid1=$(get_router_hwid)
+_hwid2=$(get_router_hwid)
+assert_eq "$_hwid1" "$_hwid2" "deterministic router HWID"
+if ! printf '%s' "$_hwid1" | grep -qE '^[a-zA-Z0-9=-]{10,64}$'; then
+	echo "FAIL: invalid HWID format '$_hwid1'"
+	exit 1
+fi
+
+cat << '__XRAY_JSON__' > "$TMP_TEST/sub_xray.json"
+[
+  {
+    "remarks": "DE-Node Reality",
+    "outbounds": [
+      {
+        "protocol": "vless",
+        "settings": { "vnext": [{ "address": "198.51.100.10", "port": 443, "users": [{ "id": "00000000-0000-0000-0000-000000000000", "flow": "xtls-rprx-vision" }] }] },
+        "streamSettings": { "network": "tcp", "security": "reality", "realitySettings": { "serverName": "example.com", "publicKey": "PUBKEY1", "shortId": "abcd", "fingerprint": "chrome" } }
+      },
+      { "protocol": "freedom", "tag": "direct" }
+    ]
+  },
+  {
+    "remarks": "DE-Node XHTTP",
+    "outbounds": [
+      {
+        "protocol": "vless",
+        "settings": { "vnext": [{ "address": "198.51.100.10", "port": 8443, "users": [{ "id": "00000000-0000-0000-0000-000000000000" }] }] },
+        "streamSettings": { "network": "xhttp", "security": "tls", "tlsSettings": { "serverName": "de.example.com" }, "xhttpSettings": { "path": "/xhttp", "host": "de.example.com" } }
+      }
+    ]
+  },
+  {
+    "remarks": "App not supported",
+    "outbounds": [
+      {
+        "protocol": "vless",
+        "settings": { "vnext": [{ "address": "0.0.0.0", "port": 1, "users": [{ "id": "00000000-0000-0000-0000-000000000000" }] }] },
+        "streamSettings": { "network": "tcp", "security": "none" }
+      }
+    ]
+  }
+]
+__XRAY_JSON__
+_split_xr=$(_sub_decode_and_split "$TMP_TEST/sub_xray.json" "$TMP_TEST/sub_xr.dec" "$TMP_TEST/sub_xr.tmp")
+assert_eq "$(printf '%s' "$_split_xr" | jq '.items | length')" "2" "xray json real node count (0.0.0.0 filtered)"
+assert_eq "$(printf '%s' "$_split_xr" | jq -r '.items[0].type')" "reality" "xray json reality extracted"
+assert_eq "$(printf '%s' "$_split_xr" | jq -r '.items[1].type')" "xhttp" "xray json xhttp extracted"
+assert_eq "$(printf '%s' "$_split_xr" | jq -r '.notes[0]')" "App not supported" "dummy remark captured in notes"
+
+cat << '__SB_JSON__' > "$TMP_TEST/sub_sb.json"
+{
+  "outbounds": [
+    { "type": "direct", "tag": "direct" },
+    { "type": "vless", "tag": "NL-1 Reality", "server": "203.0.113.20", "server_port": 443, "uuid": "00000000-0000-0000-0000-000000000000", "tls": { "enabled": true, "server_name": "example.com", "utls": { "fingerprint": "chrome" }, "reality": { "enabled": true, "public_key": "PUBKEY2", "short_id": "1234" } } },
+    { "type": "hysteria2", "tag": "NL-1 HY2", "server": "203.0.113.20", "server_port": 8443, "password": "secret", "tls": { "enabled": true, "server_name": "nl.example.com" } }
+  ]
+}
+__SB_JSON__
+_split_sb=$(_sub_decode_and_split "$TMP_TEST/sub_sb.json" "$TMP_TEST/sub_sb.dec" "$TMP_TEST/sub_sb.tmp")
+assert_eq "$(printf '%s' "$_split_sb" | jq '.items | length')" "2" "sing-box json real node count"
+assert_eq "$(printf '%s' "$_split_sb" | jq -r '.items[0].type')" "reality" "sing-box json vless reality"
+assert_eq "$(printf '%s' "$_split_sb" | jq -r '.items[1].type')" "hy2" "sing-box json hy2"
+
 echo "UNIT TESTS OK"

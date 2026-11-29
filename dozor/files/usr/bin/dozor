@@ -48,7 +48,7 @@ case "$cmd" in
 		run_service_check "${2:-}"
 		;;
 	fetch-sub)
-		fetch_subscription_json "${2:-}"
+		fetch_subscription_json "${2:-}" "${3:-auto}"
 		;;
 	parse-links)
 		init_storage

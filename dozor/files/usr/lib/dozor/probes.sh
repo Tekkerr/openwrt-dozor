@@ -1011,38 +1011,147 @@ run_service_check() {
 	printf '%s\n' "$_new_json"
 }
 
+_sub_curl_request() {
+	_req_url="$1"
+	_req_ua="$2"
+	_req_hwid="$3"
+	_req_raw="$4"
+	_req_hdr="$5"
+	_req_err="$6"
+	rm -f "$_req_raw" "$_req_hdr" "$_req_err"
+	if [ "$_req_hwid" -eq 1 ]; then
+		curl -fsSL --max-time 18 -D "$_req_hdr" \
+			-A "$_req_ua" \
+			-H "Accept: */*" \
+			-H "x-hwid: $_SUB_HWID" \
+			-H "x-device-os: Linux" \
+			-H "x-ver-os: $_SUB_OSVER" \
+			-H "x-device-model: $_SUB_MODEL" \
+			"$_req_url" >"$_req_raw" 2>"$_req_err"
+	else
+		curl -fsSL --max-time 18 -D "$_req_hdr" \
+			-A "$_req_ua" \
+			-H "Accept: */*" \
+			"$_req_url" >"$_req_raw" 2>"$_req_err"
+	fi
+}
+
+_sub_decode_and_split() {
+	_in_raw="$1"
+	_in_dec="$2"
+	_in_tmp="$3"
+	rm -f "$_in_dec" "$_in_tmp"
+	if jq -e . "$_in_raw" >/dev/null 2>&1; then
+		extract_links_from_sub_json < "$_in_raw" > "$_in_dec"
+	elif grep -qE '^(vless|hy2|hysteria2|trojan|ss)://' "$_in_raw" 2>/dev/null; then
+		cp "$_in_raw" "$_in_dec"
+	else
+		_b64=$(tr -d ' \t\r\n' < "$_in_raw")
+		if b64decode "$_b64" >"$_in_tmp" 2>/dev/null; then
+			if jq -e . "$_in_tmp" >/dev/null 2>&1; then
+				extract_links_from_sub_json < "$_in_tmp" > "$_in_dec"
+			else
+				mv "$_in_tmp" "$_in_dec"
+			fi
+		else
+			cp "$_in_raw" "$_in_dec"
+		fi
+	fi
+	rm -f "$_in_tmp"
+	_all_items=$(parse_links_preview_json < "$_in_dec")
+	printf '%s' "$_all_items" | jq -c '
+		def is_dummy:
+			(.host == "0.0.0.0" or .host == "127.0.0.1" or .host == "localhost" or
+			 .host == "::" or .host == "::1" or .host == "[::]" or .host == "[::1]" or
+			 .port == "0" or .port == "1");
+		{
+			items: [ .[] | select(is_dummy | not) ],
+			notes: ([ .[] | select(is_dummy) | (.remark // .name // "") | select(length > 0) ] | unique)
+		}
+	'
+}
+
 fetch_subscription_json() {
 	_url="$1"
+	_profile="${2:-auto}"
 	if [ -z "$_url" ]; then
-		printf '{"ok":false,"error":"empty url","items":[]}\n'
-		return 1
+		printf '{"ok":false,"error":"empty url","items":[],"notes":[]}\n'
+		return 0
 	fi
 	init_storage
 	detect_engine
-	_raw="$RAM_DIR/sub.$$.raw"
-	_dec="$RAM_DIR/sub.$$.dec"
-	_errf="$RAM_DIR/sub.$$.err"
-	rm -f "$_raw" "$_dec" "$_errf"
+	_SUB_HWID=$(get_router_hwid)
+	_SUB_MODEL=$(get_router_model)
+	_SUB_OSVER=$(get_openwrt_ver)
 
-	if ! curl -fsSL --max-time 18 -A "DoZor/0.1" "$_url" >"$_raw" 2>"$_errf"; then
+	_raw="$RAM_DIR/sub.$$.raw"
+	_hdr="$RAM_DIR/sub.$$.hdr"
+	_dec="$RAM_DIR/sub.$$.dec"
+	_tmp="$RAM_DIR/sub.$$.tmp"
+	_errf="$RAM_DIR/sub.$$.err"
+	rm -f "$_raw" "$_hdr" "$_dec" "$_tmp" "$_errf"
+
+	_ua="v2rayTun/3.12.25"
+	_use_hwid=1
+	case "$_profile" in
+		happ) _ua="Happ/2.4.0"; _use_hwid=1 ;;
+		v2rayng) _ua="v2rayNG/1.9.39"; _use_hwid=1 ;;
+		singbox) _ua="sing-box 1.13.0"; _use_hwid=1 ;;
+		plain) _ua="v2rayN/7.10.5"; _use_hwid=0 ;;
+		*) _ua="v2rayTun/3.12.25"; _use_hwid=1 ;;
+	esac
+
+	if ! _sub_curl_request "$_url" "$_ua" "$_use_hwid" "$_raw" "$_hdr" "$_errf"; then
 		_err=$(head -n 1 "$_errf" 2>/dev/null || echo "download failed")
-		rm -f "$_raw" "$_dec" "$_errf"
-		jq -cn --arg err "$_err" '{ok:false,error:$err,items:[]}'
-		return 1
+		rm -f "$_raw" "$_hdr" "$_dec" "$_tmp" "$_errf"
+		jq -cn --arg err "$_err" '{ok:false,error:$err,items:[],notes:[]}'
+		return 0
 	fi
 
-	if grep -qE '^(vless|hy2|hysteria2|trojan|ss)://' "$_raw" 2>/dev/null; then
-		cp "$_raw" "$_dec"
-	else
-		_b64=$(tr -d ' \t\r\n' < "$_raw")
-		if ! b64decode "$_b64" >"$_dec" 2>/dev/null; then
-			cp "$_raw" "$_dec"
+	if grep -qi '^x-hwid-max-devices-reached:[[:space:]]*true' "$_hdr" 2>/dev/null; then
+		rm -f "$_raw" "$_hdr" "$_dec" "$_tmp" "$_errf"
+		jq -cn --arg hwid "$_SUB_HWID" \
+			'{ok:false,error:"Remnawave: достигнут лимит устройств (HWID) по этой подписке. Освободите слот или увеличьте лимит в панели.",items:[],notes:[],hwid:$hwid}'
+		return 0
+	fi
+
+	_parsed=$(_sub_decode_and_split "$_raw" "$_dec" "$_tmp")
+	_cnt=$(printf '%s' "$_parsed" | jq '.items | length')
+
+	# Auto fallback to Happ/2.4.0 + HWID if panel SRR rejected v2rayTun or returned 0 real nodes
+	if [ "$_profile" = "auto" ] && [ "$_cnt" -eq 0 ]; then
+		if _sub_curl_request "$_url" "Happ/2.4.0" 1 "$_raw" "$_hdr" "$_errf"; then
+			if grep -qi '^x-hwid-max-devices-reached:[[:space:]]*true' "$_hdr" 2>/dev/null; then
+				rm -f "$_raw" "$_hdr" "$_dec" "$_tmp" "$_errf"
+				jq -cn --arg hwid "$_SUB_HWID" \
+					'{ok:false,error:"Remnawave: достигнут лимит устройств (HWID) по этой подписке. Освободите слот или увеличьте лимит в панели.",items:[],notes:[],hwid:$hwid}'
+				return 0
+			fi
+			_parsed=$(_sub_decode_and_split "$_raw" "$_dec" "$_tmp")
+			_cnt=$(printf '%s' "$_parsed" | jq '.items | length')
 		fi
 	fi
 
-	_items=$(parse_links_preview_json < "$_dec")
-	rm -f "$_raw" "$_dec" "$_errf"
-	jq -cn --argjson items "$_items" '{ok:true,error:null,items:$items}'
+	_hwid_rej=0
+	grep -qi '^x-hwid-not-supported:[[:space:]]*true' "$_hdr" 2>/dev/null && _hwid_rej=1
+	rm -f "$_raw" "$_hdr" "$_dec" "$_tmp" "$_errf"
+
+	if [ "$_cnt" -eq 0 ]; then
+		printf '%s' "$_parsed" | jq -c --argjson rej "$_hwid_rej" --arg hwid "$_SUB_HWID" '
+			(.notes // []) as $notes |
+			(if $rej == 1 then
+				"Панель Remnawave отклонила клиент/HWID (проверьте Response Rules или выберите профиль Happ / Sing-box)."
+			 elif ($notes | length) > 0 then
+				"В подписке нет активных серверов (" + ($notes | join("; ")) + ")"
+			 else
+				"В ответе подписки не найдено поддерживаемых нод (VLESS, HY2, Trojan, SS)."
+			 end) as $err |
+			{ok:false, error:$err, items:[], notes:$notes, hwid:$hwid}
+		'
+		return 0
+	fi
+
+	printf '%s' "$_parsed" | jq -c --arg hwid "$_SUB_HWID" '{ok:true, error:null, items:.items, notes:.notes, hwid:$hwid}'
 }
 
 run_daemon() {

@@ -44,6 +44,8 @@ return view.extend({
 	updateInfo: null,
 	previewItems: [],
 	subItems: [],
+	subNotes: [],
+	subProfile: 'auto',
 	subSearch: '',
 	subGroupOverride: '',
 	rawVisible: false,
@@ -1380,10 +1382,26 @@ return view.extend({
 			style: 'flex:1;min-width:240px',
 			placeholder: 'https://panel.example.com/sub/...'
 		});
+		var subProfileSelect = E('select', {
+			class: 'dz-select',
+			title: 'Профиль клиента для заголовков подписки (Remnawave HWID / формат)',
+			change: function(ev) { self.subProfile = ev.target.value; }
+		}, [
+			E('option', { value: 'auto', selected: self.subProfile === 'auto' ? 'selected' : null }, 'Авто (Remnawave HWID)'),
+			E('option', { value: 'happ', selected: self.subProfile === 'happ' ? 'selected' : null }, 'Happ + HWID'),
+			E('option', { value: 'v2rayng', selected: self.subProfile === 'v2rayng' ? 'selected' : null }, 'v2rayNG + HWID'),
+			E('option', { value: 'singbox', selected: self.subProfile === 'singbox' ? 'selected' : null }, 'Sing-box JSON + HWID'),
+			E('option', { value: 'plain', selected: self.subProfile === 'plain' ? 'selected' : null }, 'Без HWID (обычный)')
+		]);
 		var subContainer = E('div', { id: 'dz-sub-container', style: 'margin-top:10px' });
 
 		var renderSubList = function() {
 			subContainer.innerHTML = '';
+			if (self.subNotes && self.subNotes.length > 0) {
+				subContainer.appendChild(E('div', { class: 'dz-actions', style: 'margin-bottom:8px' },
+					self.subNotes.map(function(n) { return self.pill(n, 'dz-muted'); })
+				));
+			}
 			if (self.subItems.length === 0) return;
 
 			var filtered = self.subItems.filter(function(it) {
@@ -1473,16 +1491,24 @@ return view.extend({
 				'Подписка скачивается разово по нажатию кнопки (в фоне никогда не опрашивается). Можно выбрать только нужные серверы и транспорты.'),
 			E('div', { class: 'dz-actions' }, [
 				subUrlInput,
+				subProfileSelect,
 				E('button', {
 					class: 'cbi-button cbi-button-action',
 					click: function() {
 						var u = subUrlInput.value.trim();
 						if (!u) return;
 						subContainer.innerHTML = 'Загрузка подписки...';
-						fs.exec('/usr/bin/dozor', ['fetch-sub', u]).then(function(res) {
+						fs.exec('/usr/bin/dozor', ['fetch-sub', u, subProfileSelect.value || 'auto']).then(function(res) {
 							if (!res || !res.stdout) throw new Error((res && res.stderr) || 'Пустой ответ');
 							var parsed = JSON.parse(res.stdout);
-							if (!parsed.ok) throw new Error(parsed.error || 'Не удалось разобрать подписку');
+							self.subNotes = parsed.notes || [];
+							if (!parsed.ok) {
+								self.subItems = [];
+								subContainer.innerHTML = '';
+								subContainer.appendChild(E('div', { class: 'dz-hint', style: 'border-left-color:var(--dz-bad);color:var(--dz-bad)' }, parsed.error || 'Не удалось разобрать подписку'));
+								ui.addNotification(null, E('p', {}, parsed.error || 'Не удалось разобрать подписку'), 'error');
+								return;
+							}
 							self.subItems = (parsed.items || []).map(function(it) {
 								it._selected = it.valid !== false;
 								return it;
@@ -1492,6 +1518,7 @@ return view.extend({
 							renderSubList();
 						}).catch(function(err) {
 							subContainer.innerHTML = '';
+							subContainer.appendChild(E('div', { class: 'dz-hint', style: 'border-left-color:var(--dz-bad);color:var(--dz-bad)' }, 'Ошибка подписки: ' + err.message));
 							ui.addNotification(null, E('p', {}, 'Ошибка подписки: ' + err.message), 'error');
 						});
 					}
