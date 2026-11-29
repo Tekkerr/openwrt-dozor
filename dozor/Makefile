@@ -75,7 +75,7 @@ endef
 define Package/dozor/postrm
 #!/bin/sh
 if [ -z "$${IPKG_INSTROOT}" ]; then
-	rm -rf /tmp/dozor /etc/dozor/data
+	rm -rf /tmp/dozor /etc/dozor/data /tmp/lock/procd_dozor.lock
 fi
 exit 0
 endef

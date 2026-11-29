@@ -1,4 +1,4 @@
-# DoZor for OpenWrt
+# DoZor для OpenWrt
 
 <p align="center">
   <img src="assets/dozor-banner.jpg" alt="DoZor" width="840">
@@ -8,86 +8,156 @@
 [![Release](https://img.shields.io/github/v/release/Tekkerr/openwrt-dozor)](https://github.com/Tekkerr/openwrt-dozor/releases)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
-[Русская версия (README.ru.md)](README.ru.md)
+[English version (README.en.md)](README.en.md)
 
-**DoZor** is a lightweight (~25 KB) **24/7 passive VPS & proxy transport monitor** for OpenWrt routers (`24.10` `opkg` and `25.12+` `apk`, `PKGARCH:=all`).
+**DoZor** круглосуточно следит за доступностью ваших VPS и каждого прокси-транспорта прямо с роутера OpenWrt (`24.10` с `opkg` и `25.12+` с `apk`, сборка `PKGARCH:=all`, вес обоих пакетов около 25 КБ).
 
-It never modifies routing tables, `nftables`, `podkop`, or `homeproxy`. It tests every server and transport independently over days or weeks (1–30 day history) so you know which VPS is genuinely stable and which one is throttled, DPI-blocked, or has broken IPv6 egress.
-
----
-
-## What It Detects
-
-1. **16 KB DPI/TSPU stalls:** Ping and TLS handshakes succeed, then the connection stalls after ~16 KB of payload. Every background probe downloads a randomized **40–95 KB** block (`>32 KB` required).
-2. **Protocol-specific blocking:** Tests `VLESS-Reality`, `VLESS-XHTTP`, `Hysteria2`, `Trojan`, `Shadowsocks`, `AmneziaWG`, and `WireGuard` separately on the same server.
-3. **Service-specific timeouts through a node (YouTube, Instagram, Telegram, or custom URLs):** A server may respond to Ping yet hang on Instagram's mobile API (`i.instagram.com`) or YouTube due to broken VPS egress or IPv6 routing. The on-demand **Services** check (`dozor check-services`) tests YouTube, Instagram, and Telegram by default, and you can edit or add custom URLs right in LuCI Settings. Note: optional `https://...` host stub checks are only used if you explicitly configure a URL for a host (no web server on the VPS is required).
+Монитор работает как пассивный наблюдатель: он не трогает маршрутизацию, `nftables`, `podkop` и `homeproxy`. За несколько дней в LuCI собирается статистика, по которой видно, какие серверы работают ровно, а какие режутся или тормозят.
 
 ---
 
-## Ping RTT vs. Transport Probe Time
+## Зачем он нужен и какие сбои находит
 
-- **Ping (RTT):** Pure ICMP round-trip latency to the server IP (typically 35–80 ms).
-- **Transport probe time (`Reality`, `XHTTP`, `HY2`):** Full cold cycle duration — spawning `sing-box`, completing TLS/Reality handshake, and transferring 40–95 KB (250–550 ms on ARM routers is normal).
+1. **«16 КБ-блок ТСПУ».** Ping и TLS-рукопожатие проходят, но после первых 16 КБ данных соединение обрывается или замирает. Каждый фоновый замер DoZor скачивает случайный блок на **40–95 КБ** (успехом считается загрузка больше 32 КБ).
+2. **Блокировка отдельного транспорта.** Сервер проверяется раздельно по `VLESS-Reality`, `VLESS-XHTTP`, `Hysteria2`, `Trojan`, `Shadowsocks`, `AmneziaWG` и `WireGuard`. Если ТСПУ начал резать `Reality`, а `XHTTP` на той же VPS продолжает работать, таблица в LuCI сразу покажет это в вердикте.
+3. **Проблемы с нужными сервисами через ноду (YouTube, Инстаграм, Telegram и др.).** Сервер может пинговаться и открывать одни сайты, но зависать на мобильном API Инстаграма (`i.instagram.com`) или YouTube из-за битого маршрута или IPv6 на стороне VPS. Кнопка **«Сервисы»** (`dozor check-services`) проверяет через каждую ноду список ваших сайтов (по умолчанию YouTube, Instagram и Telegram; список легко поменять на свои URL во вкладке «Настройки»).
+4. **Опциональная проверка своего сайта (`https://...`).** По умолчанию DoZor проверяет только Ping и сами прокси-транспорты. Если на вашем VPS поднят собственный веб-сервер (например, Caddy или сайт-заглушка), можно добавить его `https://...` адрес к серверу, но для обычного мониторинга прокси это не требуется.
 
 ---
 
-## Installation
+## Почему время у транспортов больше, чем Ping
 
-### One-line Installer
+В таблице LuCI два разных показателя:
+- **Ping (RTT)** показывает чистое сетевое время отклика до IP сервера по ICMP (обычно 35–80 мс).
+- **Время под транспортом (`Reality`, `XHTTP`, `HY2`)** включает полный цикл холодной проверки: запуск процесса `sing-box` или `xray` на роутере, TLS/Reality-рукопожатие и загрузку файла **40–95 КБ**. Для ARM-роутера 250–550 мс на такую проверку считается нормой и не говорит о плохом пинге внутри уже открытой сессии.
+
+---
+
+## Установка
+
+### Быстрая установка одной командой
+
+Подключитесь к роутеру по SSH и выполните:
 
 ```sh
 sh -c "$(curl -fsSL https://raw.githubusercontent.com/Tekkerr/openwrt-dozor/main/scripts/install.sh)"
 ```
 
-Auto-detects `apk` or `opkg`, checks `/overlay` free space, verifies `SHA256SUMS`, installs `jq`, `curl`, `ca-bundle`, `dozor`, and `luci-app-dozor`, and reloads `rpcd`. Open **LuCI → Services → DoZor**.
+Скрипт сам определит `apk` или `opkg`, проверит место на `/overlay` (от 200 КБ), скачает пакеты и `SHA256SUMS`, сверит контрольные суммы, поставит базовые зависимости (`jq`, `curl`, `ca-bundle`) и перезагрузит `rpcd`.
 
-### Manual Installation
+**Выбор прокси-ядра во время установки:**
+- Если на роутере уже стоит `sing-box` или `xray` (например, вместе с `podkop`, `HomeProxy` или `PassWall`), установщик подхватит его автоматически без лишних вопросов. Чтобы доустановить другое ядро вручную, запустите скрипт с флагом `-- --choose-engine`.
+- Если ни одного ядра ещё нет, появится двуязычное меню (`RU / EN`), где можно сразу поставить `sing-box`, `xray-core`, оба ядра, `amneziawg-tools` или пропустить этот шаг (режим `Ping + HTTPS`). Перед скачиванием тяжёлых ядер скрипт проверяет, хватит ли места на `/overlay`.
 
-Download `.ipk` (OpenWrt 24.10) or `.apk` (OpenWrt 25.12+) packages + `SHA256SUMS` from GitHub Releases into `/tmp`:
+> **Совместимость с обновлениями `podkop`:** DoZor не меняет файлы `/etc/config/podkop` и правила `nftables`, а перед замерами сам считывает актуальную метку обхода из `inet PodkopTable` (`mangle_output`). После обновления `podkop` или `sing-box` всё продолжает работать в штатном режиме (при смене возможностей ядра автоматически включается встроенный fallback-парсер).
 
-- **OpenWrt 24.10 (`opkg`):** `sha256sum -c SHA256SUMS && opkg update && opkg install jq curl ca-bundle && opkg install dozor_*.ipk luci-app-dozor_*.ipk`
-- **OpenWrt 25.12+ (`apk`):** `sha256sum -c SHA256SUMS && apk update && apk add jq curl ca-bundle && apk add --allow-untrusted dozor-*.apk luci-app-dozor-*.apk`
+После установки откройте **LuCI → Services → DoZor**.
 
-### Running Without `podkop` & Compatibility with `podkop` Updates
+### Ручная установка из пакетов
 
-- **No `podkop` required:** Works on clean OpenWrt, HomeProxy, PassWall, or routers without VPN. Install standard `sing-box` or `xray-core` for full transport probes, `kmod-amneziawg` + `amneziawg-tools` for AmneziaWG, or run in basic `Ping + HTTPS` mode with zero proxy engines.
-- **Safe across `podkop` updates:** DoZor never edits `podkop` files or `nftables`. Before every probe cycle it inspects `inet PodkopTable` and dynamically reads the return mark from chain `mangle_output` (default `0x00200000` / `2097152`), and degrades gracefully if `sing-box` features change.
+Скачайте `dozor` и `luci-app-dozor` со страницы [Releases](https://github.com/Tekkerr/openwrt-dozor/releases) под вашу версию OpenWrt (`.ipk` для `24.10`, `.apk` для `25.12+`) и `SHA256SUMS`, скопируйте в `/tmp` роутера и выполните:
 
----
-
-## RAM & Flash Footprint (7, 14, and 30 Days)
-
-Background measurements stay in `/tmp/dozor/results.jsonl` and flush every 6 hours (+ on stop) as a gzip-compressed `/etc/dozor/data/results.jsonl.gz` (~20x compression). Flushes are skipped automatically if `/overlay` has `< 2 MB` free, or disabled completely in `ram_only` mode.
-
-| Servers | 7 days (RAM / Flash `.gz`) | 14 days (RAM / Flash `.gz`) | 30 days (RAM / Flash `.gz`) |
-| :--- | :--- | :--- | :--- |
-| **1 server** | ~0.4 MB / ~22 KB | ~0.8 MB / ~45 KB | ~1.7 MB / ~95 KB |
-| **5 servers** | ~2.0 MB / ~110 KB | ~4.0 MB / ~220 KB | ~8.5 MB / ~460 KB |
-| **10 servers** | ~4.0 MB / ~220 KB | ~8.0 MB / ~440 KB | ~17.0 MB / ~920 KB |
-
-Recommended for 30-day retention in `hybrid` mode: **128 MB+ RAM** and **3–5 MB free `/overlay`**. For 64 MB RAM / 8–16 MB NOR routers, use 7-day retention or `ram_only` mode.
-
----
-
-## CLI & Development
-
+**Для OpenWrt 24.10 (`opkg`):**
 ```sh
-dozor once            # Run one probe cycle and print table
-dozor report 30       # 30-day summary table with verdicts
-dozor check-services  # Check Telegram, Instagram web/API, YouTube, and IPv6 via each node
-dozor speedtest       # On-demand 1 MB speedtest (not saved to history)
-dozor check-config    # Validate /etc/dozor/targets.conf
-dozor detect-engine   # Show engine, Podkop bypass mark, and AWG/WG interfaces
-dozor flush           # Compress and flush RAM history to flash
-dozor status          # Service status, RAM/flash size, and counters
+cd /tmp
+sha256sum -c SHA256SUMS
+opkg update
+opkg install jq curl ca-bundle
+opkg install dozor_*.ipk luci-app-dozor_*.ipk
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
+/etc/init.d/rpcd reload
 ```
 
-See [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for contributor guidelines and CI checks.
+**Для OpenWrt 25.12+ (`apk`):**
+```sh
+cd /tmp
+sha256sum -c SHA256SUMS
+apk update
+apk add jq curl ca-bundle
+apk add --allow-untrusted dozor-*.apk luci-app-dozor-*.apk
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
+/etc/init.d/rpcd reload
+```
 
 ---
 
-## License
+## Полное удаление без хвостов
 
-Dual-licensed under **GNU AGPL-3.0-only** and a Commercial License (see [LICENSE](LICENSE)):
-- Free and open-source under **AGPL-3.0-only**. Forks and derivative works MUST preserve author attribution and disclose modified source code under AGPL-3.0-only.
-- Closed-source commercial firmware integration or proprietary products require a separate paid commercial license.
+Скрипт удаления остановит службу, удалит оба пакета, историю в RAM/флеше, lock-файл, конфиги `/etc/dozor` и кэш LuCI:
+
+```sh
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Tekkerr/openwrt-dozor/main/scripts/install.sh)" -- --uninstall --purge
+```
+
+Или вручную по SSH (`opkg` / `apk`):
+
+```sh
+/etc/init.d/dozor stop
+/etc/init.d/dozor disable
+opkg remove luci-app-dozor dozor   # или: apk del luci-app-dozor dozor
+rm -rf /etc/dozor /tmp/dozor /tmp/lock/procd_dozor.lock /tmp/luci-indexcache* /tmp/luci-modulecache
+/etc/init.d/rpcd reload
+```
+
+Общие пакеты (`sing-box`, `xray-core`, `jq`, `curl`) намеренно не удаляются, чтобы не затронуть `podkop` и другие установленные службы.
+
+---
+
+## Сколько нужно RAM и Flash (7, 14 и 30 дней)
+
+При интервале по умолчанию (12 минут) один сервер делает примерно 120 замеров в сутки (3 600 замеров за 30 дней).
+
+Чтобы не забивать и не изнашивать флеш-память роутера:
+- В памяти `/tmp/dozor/results.jsonl` хранится текущий рабочий журнал (1 строка ~480 байт).
+- На флеш в `/etc/dozor/data/results.jsonl.gz` данные сбрасываются **редко (раз в 6 часов и при остановке службы)** в сжатом `gzip` виде (сжатие примерно в 20 раз).
+- Если свободного места на `/overlay` меньше **2 МБ**, сброс на флеш автоматически пропускается, чтобы роутер не потерял место под конфиги.
+
+| Серверов в списке | 7 дней (RAM / Flash `.gz`) | 14 дней (RAM / Flash `.gz`) | 30 дней (RAM / Flash `.gz`) |
+| :--- | :--- | :--- | :--- |
+| **1 сервер** | ~0.4 МБ / ~22 КБ | ~0.8 МБ / ~45 КБ | ~1.7 МБ / ~95 КБ |
+| **5 серверов** | ~2.0 МБ / ~110 КБ | ~4.0 МБ / ~220 КБ | ~8.5 МБ / ~460 КБ |
+| **10 серверов** | ~4.0 МБ / ~220 КБ | ~8.0 МБ / ~440 КБ | ~17.0 МБ / ~920 КБ |
+
+**Рекомендации по железу:**
+- **Для хранения за 30 дней в режиме `hybrid`:** роутер от **128 МБ RAM** и от **3–5 МБ свободного `/overlay`**.
+- **Для роутеров с малым объёмом памяти (64 МБ RAM, 8–16 МБ NOR-флеш):** поставьте срок хранения **7 дней** или переключитесь в настройках на режим **«Только RAM (0 записей на флеш)»**.
+
+---
+
+## Техническое устройство
+
+- **Стек:** POSIX `sh` (`ash`), `jq`, `curl`, нативный клиентский JS в LuCI без внешних фреймворков.
+- **Анти-DPI настройки по умолчанию:** интервал 12 минут с джиттером **±30%**, размер тестового файла **40–95 КБ**, пауза 1–3 секунды между транспортами одного сервера, фоновый `SSH:22` выключен, подписки загружаются только вручную по кнопке.
+- **Динамика за выбранный период (1 / 3 / 7 / 14 / 30 дней):** график задержек (до 96 усреднённых точек на сервер, при этом любой сбой внутри интервала подсвечивается красной точкой) и лента из 36 ячеек строятся **по всему выбранному диапазону дат**, а не по последним строкам файла.
+- **Расположение файлов:**
+  - Конфиги (`conffiles`, сохраняются при `sysupgrade`): `/etc/dozor/settings.conf`, `/etc/dozor/targets.conf`.
+  - Архив истории: `/etc/dozor/data/results.jsonl.gz` (и `/tmp/dozor/results.jsonl` в RAM).
+  - Служба и код: `/etc/init.d/dozor`, `/usr/bin/dozor`, `/usr/lib/dozor/*.sh`.
+  - Веб-интерфейс: `/www/luci-static/resources/view/dozor/dashboard.js`, меню и ACL в `/usr/share/luci/menu.d/` и `/usr/share/rpcd/acl.d/`.
+- **Чистота при `sysupgrade`:** скрипты не пишутся в `/etc/sysupgrade.conf`.
+
+---
+
+## Основные команды CLI
+
+```sh
+dozor once            # Разовый замер всех серверов с выводом таблицы
+dozor report 30       # Сводная таблица за 30 дней с вердиктами
+dozor check-services  # Проверка выбранных сервисов (YouTube, Instagram, Telegram) через каждую ноду
+dozor speedtest       # Разовый тест скорости 1 МБ (в историю не пишется)
+dozor check-config    # Проверка синтаксиса и ссылок в /etc/dozor/targets.conf
+dozor detect-engine   # Показать найденный движок, метку podkop и интерфейсы AWG/WG
+dozor flush           # Сжать и сбросить историю из RAM на флеш (в ram_only пропускается)
+dozor status          # Состояние службы procd, объём памяти и счётчики записей
+```
+
+Правила разработки, проверки CI и оформления Pull Request описаны в [CONTRIBUTING.md](CONTRIBUTING.md) и [AGENTS.md](AGENTS.md).
+
+---
+
+## Лицензия
+
+Проект распространяется под двойной лицензией (**GNU AGPL-3.0-only** + коммерческая лицензия, подробности в [LICENSE](LICENSE)):
+- Для личного пользования, домашних роутеров и open-source проектов всё бесплатно.
+- При создании форков и производных сборок обязательно сохранять указание авторства и открывать исходный код изменений под `AGPL-3.0-only`.
+- Для встраивания в закрытые коммерческие прошивки, роутерные продукты или платные сервисы без раскрытия исходников нужна отдельная платная коммерческая лицензия от правообладателя.
